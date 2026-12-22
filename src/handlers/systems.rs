@@ -15,8 +15,57 @@ use crate::{
         CompleteSystemHierarchy,
     },
     coordinates::Distance,
+    live::PositionSource,
+    spatial::SpatialIndex,
     AppState,
 };
+use std::sync::Arc;
+
+fn parse_source(source: Option<&str>) -> Option<PositionSource> {
+    match source.map(|s| s.to_ascii_lowercase()).as_deref() {
+        Some("seed") => Some(PositionSource::Seed),
+        Some("solved") => Some(PositionSource::Solved),
+        _ => None,
+    }
+}
+
+fn source_label(state: &AppState, requested: Option<PositionSource>) -> &'static str {
+    match requested {
+        Some(PositionSource::Seed) => "seed",
+        Some(PositionSource::Solved) => "solved",
+        None => {
+            if state.indexes.solved.load().system_count() > 0 {
+                "solved"
+            } else {
+                "seed"
+            }
+        }
+    }
+}
+
+fn index_for(state: &AppState, source: Option<&str>) -> Arc<SpatialIndex> {
+    state.indexes.pick(parse_source(source))
+}
+
+fn system_info(
+    id: u32,
+    name: Option<String>,
+    sys: &crate::models::SolarSystem,
+    distance: Option<f64>,
+    position_source: &str,
+) -> SystemInfo {
+    SystemInfo {
+        id,
+        name,
+        center: sys.center,
+        region_id: sys.region_id,
+        constellation_id: sys.constellation_id,
+        faction_id: sys.metadata.faction_id,
+        distance,
+        uncertainty_ly: None,
+        position_source: Some(position_source.to_string()),
+    }
+}
 
 #[utoipa::path(
     get,
@@ -44,13 +93,15 @@ pub async fn systems_near(
     }
 
     // Find the center system by name
-    let center_system_id = state
-        .spatial_index
+    let requested = parse_source(params.source.as_deref());
+    let index = index_for(&state, params.source.as_deref());
+    let position_source = source_label(&state, requested);
+
+    let center_system_id = index
         .find_system_by_name(&params.name)
         .ok_or_else(|| ApiError::SystemNotFound(params.name.clone()))?;
 
-    let center_system_data = state
-        .spatial_index
+    let center_system_data = index
         .get_system(center_system_id)
         .ok_or_else(|| ApiError::InternalError(
             anyhow::anyhow!("System {} exists in name index but not in data", center_system_id)
@@ -58,36 +109,30 @@ pub async fn systems_near(
 
     // Find nearby systems - convert radius from light-years to meters for spatial search
     let radius_meters = Distance::from_light_years(params.radius).to_meters();
-    let nearby = state
-        .spatial_index
-        .find_systems_within_radius(center_system_data.center, radius_meters);
+    let nearby = index.find_systems_within_radius(center_system_data.center, radius_meters);
 
-    let center_system = SystemInfo {
-        id: center_system_id,
-        name: Some(params.name.clone()),
-        center: center_system_data.center,
-        region_id: center_system_data.region_id,
-        constellation_id: center_system_data.constellation_id,
-        faction_id: center_system_data.metadata.faction_id,
-        distance: Some(0.0),
-    };
+    let center_system = system_info(
+        center_system_id,
+        Some(params.name.clone()),
+        center_system_data,
+        Some(0.0),
+        position_source,
+    );
 
     let nearby_systems: Vec<SystemInfo> = nearby
         .into_iter()
         .filter(|(id, _)| *id != center_system_id) // Exclude the center system itself
         .filter_map(|(id, distance_meters)| {
-            state.spatial_index.get_system(id).map(|sys| {
+            index.get_system(id).map(|sys| {
                 // Convert distance from meters to light-years for the response
                 let distance_ly = Distance::from_meters(distance_meters).to_ly();
-                SystemInfo {
+                system_info(
                     id,
-                    name: state.spatial_index.get_system_name(id).cloned(),
-                    center: sys.center,
-                    region_id: sys.region_id,
-                    constellation_id: sys.constellation_id,
-                    faction_id: sys.metadata.faction_id,
-                    distance: Some(distance_ly),
-                }
+                    index.get_system_name(id).cloned(),
+                    sys,
+                    Some(distance_ly),
+                    position_source,
+                )
             })
         })
         .collect();
@@ -122,50 +167,46 @@ pub async fn systems_nearest(
     info!("Finding {} nearest systems to '{}' (distances in ly)", params.k, params.name);
 
     // Find the center system by name
-    let center_system_id = state
-        .spatial_index
+    let requested = parse_source(params.source.as_deref());
+    let index = index_for(&state, params.source.as_deref());
+    let position_source = source_label(&state, requested);
+
+    let center_system_id = index
         .find_system_by_name(&params.name)
         .ok_or_else(|| ApiError::SystemNotFound(params.name.clone()))?;
 
-    let center_system_data = state
-        .spatial_index
+    let center_system_data = index
         .get_system(center_system_id)
         .ok_or_else(|| ApiError::InternalError(
             anyhow::anyhow!("System {} exists in name index but not in data", center_system_id)
         ))?;
 
     // Find nearest systems (k+1 to account for the center system itself)
-    let nearest = state
-        .spatial_index
-        .find_nearest_systems(center_system_data.center, params.k + 1);
+    let nearest = index.find_nearest_systems(center_system_data.center, params.k + 1);
 
-    let center_system = SystemInfo {
-        id: center_system_id,
-        name: Some(params.name.clone()),
-        center: center_system_data.center,
-        region_id: center_system_data.region_id,
-        constellation_id: center_system_data.constellation_id,
-        faction_id: center_system_data.metadata.faction_id,
-        distance: Some(0.0),
-    };
+    let center_system = system_info(
+        center_system_id,
+        Some(params.name.clone()),
+        center_system_data,
+        Some(0.0),
+        position_source,
+    );
 
     let nearest_systems: Vec<SystemInfo> = nearest
         .into_iter()
         .filter(|(id, _)| *id != center_system_id) // Exclude the center system itself
         .take(params.k) // Take only k systems
         .filter_map(|(id, distance_meters)| {
-            state.spatial_index.get_system(id).map(|sys| {
+            index.get_system(id).map(|sys| {
                 // Convert distance from meters to light-years for the response
                 let distance_ly = Distance::from_meters(distance_meters).to_ly();
-                SystemInfo {
+                system_info(
                     id,
-                    name: state.spatial_index.get_system_name(id).cloned(),
-                    center: sys.center,
-                    region_id: sys.region_id,
-                    constellation_id: sys.constellation_id,
-                    faction_id: sys.metadata.faction_id,
-                    distance: Some(distance_ly),
-                }
+                    index.get_system_name(id).cloned(),
+                    sys,
+                    Some(distance_ly),
+                    position_source,
+                )
             })
         })
         .collect();
@@ -197,8 +238,8 @@ pub async fn systems_autocomplete(
     
     info!("Autocomplete search for '{}' (limit: {})", params.q, limit);
 
-    let suggestions: Vec<SystemSuggestion> = state
-        .spatial_index
+    let index = index_for(&state, None);
+    let suggestions: Vec<SystemSuggestion> = index
         .autocomplete_systems(&params.q, limit)
         .into_iter()
         .map(|(name, id)| SystemSuggestion {
@@ -234,26 +275,25 @@ pub async fn systems_lookup(
 ) -> ApiResult<Json<SystemInfo>> {
     info!("Looking up system with ID: {}", params.id);
 
+    let requested = parse_source(params.source.as_deref());
+    let index = index_for(&state, params.source.as_deref());
+    let position_source = source_label(&state, requested);
+
     // Get system data
-    let system_data = state
-        .spatial_index
+    let system_data = index
         .get_system(params.id)
         .ok_or_else(|| ApiError::SystemNotFound(params.id.to_string()))?;
 
     // Get system name
-    let system_name = state.spatial_index.get_system_name(params.id).cloned();
+    let system_name = index.get_system_name(params.id).cloned();
 
-    let system_info = SystemInfo {
-        id: params.id,
-        name: system_name,
-        center: system_data.center,
-        region_id: system_data.region_id,
-        constellation_id: system_data.constellation_id,
-        faction_id: system_data.metadata.faction_id,
-        distance: None, // No distance calculation for direct lookup
-    };
-
-    Ok(Json(system_info))
+    Ok(Json(system_info(
+        params.id,
+        system_name,
+        system_data,
+        None,
+        position_source,
+    )))
 }
 
 #[utoipa::path(
@@ -283,8 +323,10 @@ pub async fn systems_bulk(
         info!("Bulk systems request: limit={}, offset={}", limit, offset);
     }
 
+    let index = index_for(&state, params.source.as_deref());
+
     // Get all system IDs and apply pagination
-    let all_system_ids: Vec<u32> = state.spatial_index.get_all_system_ids();
+    let all_system_ids: Vec<u32> = index.get_all_system_ids();
     let total_count = all_system_ids.len();
     
     let paginated_ids: Vec<u32> = all_system_ids
@@ -297,8 +339,8 @@ pub async fn systems_bulk(
     let systems: Vec<SystemMapData> = paginated_ids
         .into_iter()
         .filter_map(|id| {
-            let system_data = state.spatial_index.get_system(id)?;
-            let name = state.spatial_index.get_system_name(id)?.clone();
+            let system_data = index.get_system(id)?;
+            let name = index.get_system_name(id)?.clone();
             
             Some(SystemMapData {
                 id,

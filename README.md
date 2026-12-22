@@ -59,6 +59,16 @@ The API will start on `http://localhost:3000`
 - `GET /systems/near?name={system_name}&radius={radius}` - Find systems within radius
 - `GET /systems/nearest?name={system_name}&k={count}` - Find k-nearest systems
 - `GET /systems/autocomplete?q={partial_name}` - Autocomplete system names
+- Optional `?source=solved|seed` on spatial endpoints. Solved Cycle 8 coordinates are served when present.
+- `POST /distances/observations` - Ingest player-observed distances (VULTUR SSO JWT)
+- `POST /distances/solve` - Trigger a trilateration solve (JWT)
+- `GET /distances/status` - Latest solve counts, frames, and conflicts
+- `GET /systems/{id}/position` - Solved position, uncertainty, residual, and status
+- `GET /systems/unplaced` - Systems that still need readings
+- `GET /distances/conflicts` - Conflicting distance readings (JWT)
+- `PUT /cycles/{id}/orientation` - Set per-cycle mirror flip / orientation (JWT)
+
+See [docs/backup-restore.md](docs/backup-restore.md) for Litestream save and restore on DigitalOcean Spaces.
 
 ## Database Migrations
 

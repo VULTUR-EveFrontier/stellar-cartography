@@ -1,0 +1,15 @@
+# Litestream replication config for stellar-cartography.
+# Values are expanded from the environment at process start.
+# DATABASE_PATH is the filesystem path derived from DATABASE_URL by the
+# container entrypoint.
+
+dbs:
+  - path: ${DATABASE_PATH}
+    replica:
+      type: s3
+      bucket: ${LITESTREAM_BUCKET}
+      path: ${LITESTREAM_PATH}
+      endpoint: ${LITESTREAM_ENDPOINT}
+      region: ${LITESTREAM_REGION}
+      access-key-id: ${LITESTREAM_ACCESS_KEY_ID}
+      secret-access-key: ${LITESTREAM_SECRET_ACCESS_KEY}

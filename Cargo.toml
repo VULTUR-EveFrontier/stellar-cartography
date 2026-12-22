@@ -3,6 +3,14 @@ name = "stellar-cartography"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+name = "stellar_cartography"
+path = "src/lib.rs"
+
+[[bin]]
+name = "stellar-cartography"
+path = "src/main.rs"
+
 [dependencies]
 # Web framework with HTTP/2 support
 axum = { version = "0.7", features = ["http2"] }
@@ -58,5 +66,16 @@ config = "0.14"
 utoipa = { version = "4.2", features = ["axum_extras"] }
 utoipa-swagger-ui = { version = "6.0", features = ["axum"] }
 
+# Cycle 8 trilateration
+nalgebra = "0.33"
+arc-swap = "1.7"
+chrono = { version = "0.4", features = ["serde"] }
+
+# VULTUR SSO
+vultur-sso-api-client = "0.3.0"
+
 [dev-dependencies]
-tokio-test = "0.4" 
+tokio-test = "0.4"
+tower = { version = "0.4", features = ["util"] }
+jsonwebtoken = "9.0"
+tempfile = "3"

@@ -1,10 +1,55 @@
 use anyhow::Result;
-use sqlx::{sqlite::SqlitePoolOptions, SqlitePool, Row};
+use sqlx::{
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
+    SqlitePool, Row,
+};
 use tokio::fs;
 use tracing::{info, warn};
 use serde_json;
 use std::path::Path;
-use crate::models::{SolarSystem, Constellation, SystemHierarchy, SystemInfo, RegionInfo, ConstellationInfo, GateConnection, SystemConnections, CompleteSystemHierarchy, ConstellationWithSystems, RegionWithConstellations, SecurityInfo, CelestialInfo, NavigationInfo, SystemMetadata, ConstellationMetadata, TypeName, TypeNameResponse};
+use std::str::FromStr;
+use std::time::Duration;
+use crate::models::{SolarSystem, Constellation, SystemHierarchy, SystemInfo, RegionInfo, ConstellationInfo, GateConnection, SystemConnections, CompleteSystemHierarchy, SecurityInfo, CelestialInfo, NavigationInfo, SystemMetadata, TypeName, TypeNameResponse};
+
+/// Busy timeout recommended by Litestream so application writes wait out its
+/// brief checkpoint locks instead of failing with `SQLITE_BUSY`.
+pub const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_millis(5000);
+
+pub fn default_database_url() -> String {
+    std::env::var("DATABASE_URL").unwrap_or_else(|_| {
+        if Path::new("/app/data").exists() {
+            "/app/data/stellar.db".to_string()
+        } else {
+            "data/stellar.db".to_string()
+        }
+    })
+}
+
+pub fn sqlite_fs_path(database_url: &str) -> String {
+    let trimmed = database_url.trim();
+    let without_query = trimmed.split('?').next().unwrap_or(trimmed);
+    if let Some(rest) = without_query.strip_prefix("sqlite:///") {
+        format!("/{rest}")
+    } else if let Some(rest) = without_query.strip_prefix("sqlite://") {
+        rest.to_string()
+    } else if let Some(rest) = without_query.strip_prefix("sqlite:") {
+        rest.to_string()
+    } else {
+        without_query.to_string()
+    }
+}
+
+/// Open SQLite with Litestream-compatible settings.
+pub fn sqlite_connect_options(database_url: &str) -> Result<SqliteConnectOptions> {
+    let path = sqlite_fs_path(database_url);
+    let options = SqliteConnectOptions::from_str(&format!("sqlite://{path}"))?
+        .create_if_missing(true)
+        .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
+        .busy_timeout(SQLITE_BUSY_TIMEOUT)
+        .pragma("wal_autocheckpoint", "0");
+    Ok(options)
+}
 
 #[derive(Clone)]
 pub struct Database {
@@ -12,26 +57,31 @@ pub struct Database {
 }
 
 impl Database {
-    pub async fn new(database_path: &str) -> Result<Self> {
-        // Ensure the directory exists
-        if let Some(parent) = std::path::Path::new(database_path).parent() {
-            fs::create_dir_all(parent).await?;
+    pub async fn new(database_url: &str) -> Result<Self> {
+        let path = sqlite_fs_path(database_url);
+        if let Some(parent) = std::path::Path::new(&path).parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).await?;
+            }
         }
 
-        // Create connection pool with create if missing
+        let options = sqlite_connect_options(database_url)?;
         let pool = SqlitePoolOptions::new()
             .max_connections(5)
-            .connect(&format!("sqlite://{}?mode=rwc", database_path))
+            .connect_with(options)
             .await?;
 
-        // Run migrations
         sqlx::migrate!("./migrations")
             .run(&pool)
             .await?;
 
-        info!("Database initialized at {}", database_path);
+        info!("Database initialized at {}", path);
 
         Ok(Self { pool })
+    }
+
+    pub fn pool(&self) -> &SqlitePool {
+        &self.pool
     }
 
     #[allow(dead_code)]
@@ -301,7 +351,7 @@ impl Database {
         .execute(&self.pool)
         .await?;
 
-        // Clear existing data in a transaction
+        // Clear seed tables only. Cycle 8 observation / solve tables are never wiped here.
         let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM gate_connections").execute(&mut *tx).await?;
         sqlx::query("DELETE FROM systems").execute(&mut *tx).await?;
@@ -526,7 +576,7 @@ impl Database {
     /// Get complete hierarchical information for a system (system -> constellation -> region)
     pub async fn get_system_hierarchy(&self, system_id: u32) -> Result<Option<SystemHierarchy>> {
         let row = sqlx::query(
-            "SELECT s.id, s.name as system_name, s.x, s.y, s.z, s.region_id, s.constellation_id, s.faction_id,
+            "SELECT s.id, s.name as system_name, s.center_x, s.center_y, s.center_z, s.region_id, s.constellation_id, s.faction_id,
                     c.name as constellation_name, c.region_id as constellation_region_id,
                     r.name as region_name
              FROM systems s
@@ -543,14 +593,16 @@ impl Database {
                 id: row.get("id"),
                 name: row.get("system_name"),
                 center: [
-                    row.get::<Option<f64>, _>("x").unwrap_or(0.0),
-                    row.get::<Option<f64>, _>("y").unwrap_or(0.0),
-                    row.get::<Option<f64>, _>("z").unwrap_or(0.0),
+                    row.get::<Option<f64>, _>("center_x").unwrap_or(0.0),
+                    row.get::<Option<f64>, _>("center_y").unwrap_or(0.0),
+                    row.get::<Option<f64>, _>("center_z").unwrap_or(0.0),
                 ],
                 region_id: row.get("region_id"),
                 constellation_id: row.get("constellation_id"),
                 faction_id: row.get("faction_id"),
                 distance: None,
+                uncertainty_ly: None,
+                position_source: None,
             };
 
             let constellation = if let (Some(constellation_id), Some(constellation_name)) = 
@@ -590,7 +642,7 @@ impl Database {
 
         // First get the target system
         let target_system_row = sqlx::query(
-            "SELECT s.id, s.name as system_name, s.x, s.y, s.z, s.region_id, s.constellation_id, s.faction_id
+            "SELECT s.id, s.name as system_name, s.center_x, s.center_y, s.center_z, s.region_id, s.constellation_id, s.faction_id
              FROM systems s
              WHERE s.id = ?"
         )
@@ -603,14 +655,16 @@ impl Database {
                 id: row.get("id"),
                 name: row.get("system_name"),
                 center: [
-                    row.get::<Option<f64>, _>("x").unwrap_or(0.0),
-                    row.get::<Option<f64>, _>("y").unwrap_or(0.0),
-                    row.get::<Option<f64>, _>("z").unwrap_or(0.0),
+                    row.get::<Option<f64>, _>("center_x").unwrap_or(0.0),
+                    row.get::<Option<f64>, _>("center_y").unwrap_or(0.0),
+                    row.get::<Option<f64>, _>("center_z").unwrap_or(0.0),
                 ],
                 region_id: row.get("region_id"),
                 constellation_id: row.get("constellation_id"),
                 faction_id: row.get("faction_id"),
                 distance: None,
+                uncertainty_ly: None,
+                position_source: None,
             }
         } else {
             return Ok(None);
@@ -628,7 +682,7 @@ impl Database {
             if let Some(constellation_row) = constellation_row {
                 // Get all systems in this constellation
                 let systems_in_constellation = sqlx::query(
-                    "SELECT id, name, x, y, z, region_id, constellation_id, faction_id
+                    "SELECT id, name, center_x, center_y, center_z, region_id, constellation_id, faction_id
                      FROM systems 
                      WHERE constellation_id = ?"
                 )
@@ -641,14 +695,16 @@ impl Database {
                         id: row.get("id"),
                         name: row.get("name"),
                         center: [
-                            row.get::<Option<f64>, _>("x").unwrap_or(0.0),
-                            row.get::<Option<f64>, _>("y").unwrap_or(0.0),
-                            row.get::<Option<f64>, _>("z").unwrap_or(0.0),
+                            row.get::<Option<f64>, _>("center_x").unwrap_or(0.0),
+                            row.get::<Option<f64>, _>("center_y").unwrap_or(0.0),
+                            row.get::<Option<f64>, _>("center_z").unwrap_or(0.0),
                         ],
                         region_id: row.get("region_id"),
                         constellation_id: row.get("constellation_id"),
                         faction_id: row.get("faction_id"),
                         distance: None,
+                        uncertainty_ly: None,
+                        position_source: None,
                     })
                     .collect();
 
@@ -689,7 +745,7 @@ impl Database {
                     
                     // Get all systems in this constellation
                     let systems_in_constellation = sqlx::query(
-                        "SELECT id, name, x, y, z, region_id, constellation_id, faction_id
+                        "SELECT id, name, center_x, center_y, center_z, region_id, constellation_id, faction_id
                          FROM systems 
                          WHERE constellation_id = ?"
                     )
@@ -702,14 +758,16 @@ impl Database {
                             id: row.get("id"),
                             name: row.get("name"),
                             center: [
-                                row.get::<Option<f64>, _>("x").unwrap_or(0.0),
-                                row.get::<Option<f64>, _>("y").unwrap_or(0.0),
-                                row.get::<Option<f64>, _>("z").unwrap_or(0.0),
+                                row.get::<Option<f64>, _>("center_x").unwrap_or(0.0),
+                                row.get::<Option<f64>, _>("center_y").unwrap_or(0.0),
+                                row.get::<Option<f64>, _>("center_z").unwrap_or(0.0),
                             ],
                             region_id: row.get("region_id"),
                             constellation_id: row.get("constellation_id"),
                             faction_id: row.get("faction_id"),
                             distance: None,
+                            uncertainty_ly: None,
+                            position_source: None,
                         })
                         .collect();
 
@@ -903,5 +961,45 @@ impl Database {
             .collect();
 
         Ok((connections, total_count as usize))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Row;
+
+    async fn pragma_i64(pool: &SqlitePool, name: &str) -> i64 {
+        let row = sqlx::query(&format!("PRAGMA {name}"))
+            .fetch_one(pool)
+            .await
+            .unwrap_or_else(|_| panic!("PRAGMA {name} should succeed"));
+        row.try_get::<i64, _>(0)
+            .or_else(|_| row.try_get::<i32, _>(0).map(i64::from))
+            .unwrap_or_else(|_| panic!("PRAGMA {name} should return an integer"))
+    }
+
+    async fn pragma_string(pool: &SqlitePool, name: &str) -> String {
+        let row = sqlx::query(&format!("PRAGMA {name}"))
+            .fetch_one(pool)
+            .await
+            .unwrap_or_else(|_| panic!("PRAGMA {name} should succeed"));
+        row.try_get::<String, _>(0)
+            .unwrap_or_else(|_| panic!("PRAGMA {name} should return a string"))
+    }
+
+    #[tokio::test]
+    async fn sqlite_opens_with_litestream_compatible_pragmas() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("stellar.db");
+        let db = Database::new(db_path.to_str().unwrap())
+            .await
+            .expect("database should initialize");
+
+        let journal_mode = pragma_string(db.pool(), "journal_mode").await;
+        assert_eq!(journal_mode.to_lowercase(), "wal");
+        assert_eq!(pragma_i64(db.pool(), "synchronous").await, 1);
+        assert_eq!(pragma_i64(db.pool(), "busy_timeout").await, 5000);
+        assert_eq!(pragma_i64(db.pool(), "wal_autocheckpoint").await, 0);
     }
 } 

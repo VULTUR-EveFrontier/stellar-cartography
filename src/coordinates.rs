@@ -156,8 +156,8 @@ mod tests {
     
     #[test]
     fn test_distance_from_meters() {
-        let distance = Distance::from_meters(1e16);
-        assert_eq!(distance.to_meters(), 1e16);
+        let distance = Distance::from_meters(METERS_PER_LIGHT_YEAR);
+        assert_eq!(distance.to_meters(), METERS_PER_LIGHT_YEAR);
         assert_eq!(distance.to_ly(), 1.0);
     }
     
@@ -165,7 +165,7 @@ mod tests {
     fn test_distance_from_light_years() {
         let distance = Distance::from_light_years(2.5);
         assert_eq!(distance.to_ly(), 2.5);
-        assert_eq!(distance.to_meters(), 2.5e16);
+        assert_eq!(distance.to_meters(), 2.5 * METERS_PER_LIGHT_YEAR);
     }
     
     #[test]
@@ -211,7 +211,11 @@ mod tests {
     
     #[test]
     fn test_coordinate3d_from_meters() {
-        let coord = Coordinate3D::from_meters(1e16, 2e16, 3e16);
+        let coord = Coordinate3D::from_meters(
+            METERS_PER_LIGHT_YEAR,
+            2.0 * METERS_PER_LIGHT_YEAR,
+            3.0 * METERS_PER_LIGHT_YEAR,
+        );
         assert_eq!(coord.x.to_ly(), 1.0);
         assert_eq!(coord.y.to_ly(), 2.0);
         assert_eq!(coord.z.to_ly(), 3.0);
@@ -220,14 +224,18 @@ mod tests {
     #[test]
     fn test_coordinate3d_from_light_years() {
         let coord = Coordinate3D::from_light_years(1.5, 2.5, 3.5);
-        assert_eq!(coord.x.to_meters(), 1.5e16);
-        assert_eq!(coord.y.to_meters(), 2.5e16);
-        assert_eq!(coord.z.to_meters(), 3.5e16);
+        assert_eq!(coord.x.to_meters(), 1.5 * METERS_PER_LIGHT_YEAR);
+        assert_eq!(coord.y.to_meters(), 2.5 * METERS_PER_LIGHT_YEAR);
+        assert_eq!(coord.z.to_meters(), 3.5 * METERS_PER_LIGHT_YEAR);
     }
     
     #[test]
     fn test_coordinate3d_array_conversion() {
-        let original_array = [1e16, 2e16, 3e16];
+        let original_array = [
+            METERS_PER_LIGHT_YEAR,
+            2.0 * METERS_PER_LIGHT_YEAR,
+            3.0 * METERS_PER_LIGHT_YEAR,
+        ];
         let coord = Coordinate3D::from_meters_array(original_array);
         let converted_array = coord.to_meters_array();
         
@@ -241,7 +249,11 @@ mod tests {
     fn test_coordinate3d_distance_calculation() {
         // Test with simple 3-4-5 right triangle scaled up
         let coord1 = Coordinate3D::from_meters(0.0, 0.0, 0.0);
-        let coord2 = Coordinate3D::from_meters(3e16, 4e16, 0.0);
+        let coord2 = Coordinate3D::from_meters(
+            3.0 * METERS_PER_LIGHT_YEAR,
+            4.0 * METERS_PER_LIGHT_YEAR,
+            0.0,
+        );
         
         let distance = coord1.distance_to(&coord2);
         assert_eq!(distance.to_ly(), 5.0); // 3-4-5 triangle
@@ -261,7 +273,11 @@ mod tests {
     #[test]
     fn test_eve_coordinate_conversion() {
         // Test with realistic EVE coordinate values
-        let eve_coords = [1.23456789e17, -9.87654321e16, 5.55555555e15];
+        let eve_coords = [
+            12.3456789 * METERS_PER_LIGHT_YEAR,
+            -9.87654321 * METERS_PER_LIGHT_YEAR,
+            0.555555555 * METERS_PER_LIGHT_YEAR,
+        ];
         let coord = Coordinate3D::from_meters_array(eve_coords);
         
         // Verify conversion to light-years works
@@ -300,14 +316,14 @@ mod tests {
         
         // Convert to meters for spatial index search (as done in systems.rs)
         let radius_meters = Distance::from_light_years(user_radius_ly).to_meters();
-        assert_eq!(radius_meters, 5.0e16);
+        assert_eq!(radius_meters, 5.0 * METERS_PER_LIGHT_YEAR);
         
         // Simulate finding a system at distance (returned from spatial index in meters)
-        let found_system_distance_meters = 3.2e16; // This would come from spatial index
+        let found_system_distance_meters = 3.2 * METERS_PER_LIGHT_YEAR;
         
         // Convert back to light-years for API response (as done in systems.rs)
         let found_system_distance_ly = Distance::from_meters(found_system_distance_meters).to_ly();
-        assert_eq!(found_system_distance_ly, 3.2);
+        assert!((found_system_distance_ly - 3.2).abs() < 1e-12);
         
         // Verify the found system is within the requested radius
         assert!(found_system_distance_ly <= user_radius_ly);

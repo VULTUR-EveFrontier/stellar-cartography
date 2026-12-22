@@ -70,7 +70,7 @@ pub fn security_headers() -> Vec<SetResponseHeaderLayer<HeaderValue>> {
 
 /// Create request body limit layer
 pub fn body_limit_layer() -> RequestBodyLimitLayer {
-    RequestBodyLimitLayer::new(1_048_576) // 1MB
+    RequestBodyLimitLayer::new(4_194_304) // 4MB for distance batches
 }
 
 /// Create timeout layer
@@ -84,6 +84,7 @@ pub fn cors_layer() -> CorsLayer {
         .allow_methods([
             axum::http::Method::GET,
             axum::http::Method::POST,
+            axum::http::Method::PUT,
             axum::http::Method::OPTIONS,
         ])
         .allow_headers([
