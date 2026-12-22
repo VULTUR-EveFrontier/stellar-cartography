@@ -72,6 +72,7 @@ async fn seed_from_json_does_not_wipe_cycle8_tables() {
     assert!(!source.contains("DELETE FROM distance_consensus"));
     assert!(!source.contains("DELETE FROM solve_runs"));
     assert!(!source.contains("DELETE FROM gate_links_observed"));
+    assert!(!source.contains("DELETE FROM trusted_scouts"));
 
     sqlx::query("DELETE FROM systems").execute(db.pool()).await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM distance_observations")
@@ -86,6 +87,51 @@ async fn seed_from_json_does_not_wipe_cycle8_tables() {
         .unwrap();
     let submitted_by: String = row.get("submitted_by");
     assert_eq!(submitted_by, "0xabc");
+}
+
+#[tokio::test]
+async fn adding_trusted_scout_promotes_lone_readings_on_solve() {
+    let (_dir, db) = seeded_db().await;
+    db.insert_distance_batch(
+        8,
+        &[ObservationInsert {
+            observer_system_id: 1,
+            target_system_id: 2,
+            target_name: Some("B".into()),
+            distance_ly: 4.2,
+            jumps: Some(1),
+            via_json: None,
+            submitted_by: "0xScout".into(),
+            character: None,
+            source: Some("test".into()),
+            source_observation_id: Some("obs-trusted".into()),
+            observed_at: Some("2026-12-22T00:00:00Z".into()),
+        }],
+        &[],
+    )
+    .await
+    .unwrap();
+
+    db.run_cycle_solve().await.unwrap();
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM distance_consensus WHERE cycle = 8 AND a_id = 1 AND b_id = 2",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(status, "unconfirmed");
+
+    db.add_trusted_scout("0xScout", Some("alpha"), "admin")
+        .await
+        .unwrap();
+    db.run_cycle_solve().await.unwrap();
+    let status: String = sqlx::query_scalar(
+        "SELECT status FROM distance_consensus WHERE cycle = 8 AND a_id = 1 AND b_id = 2",
+    )
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(status, "confirmed");
 }
 
 #[tokio::test]

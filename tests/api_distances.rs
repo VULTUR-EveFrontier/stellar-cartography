@@ -61,14 +61,18 @@ async fn setup_app() -> TestApp {
 }
 
 fn mint_token() -> String {
+    mint_token_for(TEST_WALLET, false)
+}
+
+fn mint_token_for(wallet: &str, is_admin: bool) -> String {
     let now = Utc::now().timestamp();
     let claims = TestClaims {
-        sub: TEST_WALLET.to_string(),
+        sub: wallet.to_string(),
         iat: now - 10,
         exp: now + 3600,
         character_name: "Test Pilot".to_string(),
         roles: vec!["user".to_string()],
-        is_admin: false,
+        is_admin,
         tribe_id: None,
     };
     encode(
@@ -165,4 +169,62 @@ async fn ingest_derives_submitted_by_from_token() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["submitted_by"], TEST_WALLET);
     assert_eq!(body["accepted"], 1);
+}
+
+#[tokio::test]
+async fn trusted_scout_admin_endpoints_require_admin_jwt() {
+    let app = setup_app().await;
+    let (status, _) = send(&app, "GET", "/distances/trusted-scouts", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    let user = mint_token_for(TEST_WALLET, false);
+    let (status, _) = send(&app, "GET", "/distances/trusted-scouts", Some(&user), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = send(
+        &app,
+        "POST",
+        "/distances/trusted-scouts",
+        Some(&user),
+        Some(json!({"subject": "0xScout", "label": "alpha"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn admin_can_add_list_and_remove_trusted_scouts() {
+    let app = setup_app().await;
+    let admin = mint_token_for("0xadmin0000000000000000000000000000000001", true);
+
+    let (status, body) = send(
+        &app,
+        "POST",
+        "/distances/trusted-scouts",
+        Some(&admin),
+        Some(json!({"subject": "0xScoutABC", "label": "alpha"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["subject"], "0xscoutabc");
+
+    let (status, body) = send(&app, "GET", "/distances/trusted-scouts", Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let scouts = body["trusted_scouts"].as_array().unwrap();
+    assert!(scouts.iter().any(|row| row["subject"] == "0xscoutabc"));
+
+    let (status, body) = send(
+        &app,
+        "DELETE",
+        "/distances/trusted-scouts/0xScoutABC",
+        Some(&admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let (status, body) = send(&app, "GET", "/distances/trusted-scouts", Some(&admin), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let scouts = body["trusted_scouts"].as_array().unwrap();
+    assert!(!scouts.iter().any(|row| row["subject"] == "0xscoutabc"));
 }

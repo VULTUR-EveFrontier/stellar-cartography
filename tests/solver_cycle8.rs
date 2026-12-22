@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 
-use stellar_cartography::solver::consensus::{build_consensus, ConsensusStatus, DistanceObservation};
+use stellar_cartography::solver::consensus::{
+    build_consensus, build_consensus_with_trusted, ConsensusStatus, DistanceObservation,
+};
 use stellar_cartography::solver::geometry::{
     cayley_menger_volume, is_near_coplanar_tetrahedron, round_tenth,
 };
@@ -212,6 +214,36 @@ fn propagated_error_above_two_ly_is_rejected() {
         PlacementStatus::Placed,
         "stars with propagated error > 2 ly must be rejected"
     );
+}
+
+#[test]
+fn single_trusted_scout_can_solve_starfield_alone() {
+    let truth = starfield();
+    let ids: Vec<u32> = truth.keys().copied().collect();
+    let obs = observations_for(&truth, &complete_pairs(&ids), &["0xscout"]);
+    let untrusted = build_consensus(&obs);
+    assert!(untrusted.iter().all(|e| e.status == ConsensusStatus::Unconfirmed));
+
+    let trusted = ["0xscout".to_string()].into_iter().collect();
+    let consensus = build_consensus_with_trusted(&obs, &trusted);
+    assert!(consensus.iter().all(|e| e.status == ConsensusStatus::Confirmed));
+
+    let result = solve_from_consensus(
+        &consensus,
+        &SolveOptions {
+            known_system_ids: ids.clone(),
+            ..SolveOptions::default()
+        },
+    );
+    assert!(result.placed >= 10, "trusted scout alone should place the starfield");
+    let mut solved = HashMap::new();
+    for system in &result.systems {
+        if system.status == PlacementStatus::Placed {
+            solved.insert(system.system_id, system.position_ly.unwrap());
+        }
+    }
+    let rms = procrustes_rms(&solved, &truth);
+    assert!(rms < 0.5, "RMS {rms} exceeded 0.5 ly");
 }
 
 #[test]

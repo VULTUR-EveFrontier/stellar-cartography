@@ -1,7 +1,17 @@
 use std::sync::Arc;
 use vultur_sso_api_client::{Config, VulturSSOClient};
 
-pub use vultur_sso_api_client::RequireAuth;
+pub use vultur_sso_api_client::{RequireAuth, UserInfo};
+
+pub fn require_admin(user: &UserInfo) -> Result<(), crate::error::ApiError> {
+    if user.is_admin {
+        Ok(())
+    } else {
+        Err(crate::error::ApiError::Forbidden(
+            "VULTUR SSO admin privileges are required".to_string(),
+        ))
+    }
+}
 
 pub fn init_sso_client(ident_api_url: String) -> Result<Arc<VulturSSOClient>, vultur_sso_api_client::VulturSSOError> {
     let verify = std::env::var("SSO_VERIFY_JWT")

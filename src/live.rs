@@ -117,7 +117,8 @@ impl SolveWorker {
                 let loaded = async {
                     let cycle = db.active_cycle_id().await?;
                     let observations = db.load_distance_observations(cycle).await?;
-                    let consensus = crate::solver::build_consensus(&observations);
+                    let trusted = db.trusted_scout_subjects().await?;
+                    let consensus = crate::solver::build_consensus_with_trusted(&observations, &trusted);
                     db.replace_consensus(cycle, &consensus).await?;
                     let (mirror_flipped, orient_json) = db.cycle_orientation(cycle).await?;
                     let known = db.known_system_ids().await.unwrap_or_default();

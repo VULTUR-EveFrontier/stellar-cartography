@@ -1,7 +1,7 @@
 use axum::{
     extract::DefaultBodyLimit,
     middleware as axum_middleware,
-    routing::{get, post, put},
+    routing::{delete, get, post, put},
     Router,
 };
 use std::sync::Arc;
@@ -114,6 +114,8 @@ pub fn build_router(app_state: AppState, path_prefix: &str) -> Router {
         .route(&format!("{}/distances/solve", path_prefix), post(distances::trigger_solve))
         .route(&format!("{}/distances/conflicts", path_prefix), get(distances::distance_conflicts))
         .route(&format!("{}/cycles/:id/orientation", path_prefix), put(distances::set_orientation))
+        .route(&format!("{}/distances/trusted-scouts", path_prefix), get(distances::list_trusted_scouts).post(distances::add_trusted_scout))
+        .route(&format!("{}/distances/trusted-scouts/:subject", path_prefix), delete(distances::remove_trusted_scout))
         .layer(DefaultBodyLimit::max(4_194_304))
         .layer(axum_middleware::from_fn_with_state(
             app_state.clone(),

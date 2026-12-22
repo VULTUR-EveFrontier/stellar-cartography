@@ -3,10 +3,24 @@
 use anyhow::Result;
 use chrono::Utc;
 use sqlx::Row;
+use std::collections::HashSet;
 
 use crate::database::Database;
-use crate::solver::consensus::{build_consensus, ConsensusEdge, DistanceObservation};
+use crate::solver::consensus::{
+    build_consensus_with_trusted, normalize_subject, ConsensusEdge, DistanceObservation,
+};
 use crate::solver::solve::{solve_from_consensus, PlacementStatus, SolveOptions, SolveResult};
+
+pub const TRUSTED_SCOUT_PERMISSION: &str = "stellar-cartography:distances:trusted";
+
+pub fn env_trusted_scouts() -> HashSet<String> {
+    std::env::var("TRUSTED_SCOUTS")
+        .unwrap_or_default()
+        .split(',')
+        .map(normalize_subject)
+        .filter(|s| !s.is_empty())
+        .collect()
+}
 
 #[derive(Debug, Clone)]
 pub struct ObservationInsert {
@@ -263,7 +277,8 @@ impl Database {
     pub async fn run_cycle_solve(&self) -> Result<SolveResult> {
         let cycle = self.active_cycle_id().await?;
         let observations = self.load_distance_observations(cycle).await?;
-        let consensus = build_consensus(&observations);
+        let trusted = self.trusted_scout_subjects().await?;
+        let consensus = build_consensus_with_trusted(&observations, &trusted);
         self.replace_consensus(cycle, &consensus).await?;
         let (mirror_flipped, orient_json) = self.cycle_orientation(cycle).await?;
         let known = self.known_system_ids().await.unwrap_or_default();
@@ -451,6 +466,95 @@ impl Database {
                 )
             })
             .collect())
+    }
+}
+
+impl Database {
+    pub async fn trusted_scout_subjects(&self) -> Result<HashSet<String>> {
+        let mut subjects = env_trusted_scouts();
+        let rows = sqlx::query_scalar::<_, String>("SELECT subject FROM trusted_scouts")
+            .fetch_all(self.pool())
+            .await?;
+        for subject in rows {
+            subjects.insert(normalize_subject(&subject));
+        }
+        Ok(subjects)
+    }
+
+    pub async fn list_trusted_scouts(&self) -> Result<Vec<serde_json::Value>> {
+        let env = env_trusted_scouts();
+        let rows = sqlx::query(
+            "SELECT subject, label, added_by, created_at FROM trusted_scouts ORDER BY subject",
+        )
+        .fetch_all(self.pool())
+        .await?;
+        let mut listed = HashSet::new();
+        let mut out = Vec::new();
+        for row in rows {
+            let subject = normalize_subject(&row.get::<String, _>("subject"));
+            listed.insert(subject.clone());
+            out.push(serde_json::json!({
+                "subject": subject,
+                "label": row.get::<Option<String>, _>("label"),
+                "added_by": row.get::<Option<String>, _>("added_by"),
+                "created_at": row.get::<String, _>("created_at"),
+                "source": "database",
+                "env_configured": env.contains(&subject),
+            }));
+        }
+        for subject in env {
+            if listed.insert(subject.clone()) {
+                out.push(serde_json::json!({
+                    "subject": subject,
+                    "label": serde_json::Value::Null,
+                    "added_by": "TRUSTED_SCOUTS",
+                    "created_at": serde_json::Value::Null,
+                    "source": "env",
+                    "env_configured": true,
+                }));
+            }
+        }
+        out.sort_by(|a, b| {
+            a["subject"]
+                .as_str()
+                .unwrap_or("")
+                .cmp(b["subject"].as_str().unwrap_or(""))
+        });
+        Ok(out)
+    }
+
+    pub async fn add_trusted_scout(
+        &self,
+        subject: &str,
+        label: Option<&str>,
+        added_by: &str,
+    ) -> Result<()> {
+        let subject = normalize_subject(subject);
+        if subject.is_empty() {
+            anyhow::bail!("subject must be a non-empty eth address or JWT subject");
+        }
+        sqlx::query(
+            "INSERT INTO trusted_scouts (subject, label, added_by, created_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(subject) DO UPDATE SET
+                label = COALESCE(excluded.label, trusted_scouts.label),
+                added_by = excluded.added_by",
+        )
+        .bind(&subject)
+        .bind(label)
+        .bind(added_by)
+        .bind(Utc::now().to_rfc3339())
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
+    pub async fn remove_trusted_scout(&self, subject: &str) -> Result<bool> {
+        let result = sqlx::query("DELETE FROM trusted_scouts WHERE subject = ?")
+            .bind(normalize_subject(subject))
+            .execute(self.pool())
+            .await?;
+        Ok(result.rows_affected() > 0)
     }
 }
 

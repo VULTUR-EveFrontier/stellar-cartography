@@ -1,15 +1,18 @@
 use axum::{
     extract::{Path, State},
+    http::header::AUTHORIZATION,
+    http::HeaderMap,
     Json,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::{
-    auth::RequireAuth,
-    cycle8::{GateLinkInsert, ObservationInsert},
+    auth::{require_admin, RequireAuth},
+    cycle8::{GateLinkInsert, ObservationInsert, TRUSTED_SCOUT_PERMISSION},
     error::{ApiError, ApiResult},
     live::reload_solved_index,
+    solver::normalize_subject,
     AppState,
 };
 
@@ -50,8 +53,15 @@ pub struct OrientationRequest {
     pub orient_json: Option<Value>,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct TrustedScoutRequest {
+    pub subject: String,
+    pub label: Option<String>,
+}
+
 pub async fn ingest_observations(
     RequireAuth(user): RequireAuth,
+    headers: HeaderMap,
     State(state): State<AppState>,
     Json(payload): Json<IngestDistancesRequest>,
 ) -> ApiResult<Json<Value>> {
@@ -107,6 +117,24 @@ pub async fn ingest_observations(
             observed_at: link.observed_at.clone(),
         })
         .collect::<Vec<_>>();
+
+    let token = headers
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if !token.is_empty()
+        && state
+            .sso_client
+            .check_user_permission(&user.eth_address, TRUSTED_SCOUT_PERMISSION, token)
+            .await
+            .unwrap_or(false)
+    {
+        let _ = state
+            .database
+            .add_trusted_scout(&user.eth_address, Some("sso-trusted"), "sso")
+            .await;
+    }
 
     let cycle = state
         .database
@@ -197,4 +225,59 @@ pub async fn set_orientation(
     state.solve_worker.trigger_now();
     let _ = reload_solved_index(&state).await;
     Ok(Json(json!({ "cycle": id, "updated": true })))
+}
+
+pub async fn list_trusted_scouts(
+    RequireAuth(user): RequireAuth,
+    State(state): State<AppState>,
+) -> ApiResult<Json<Value>> {
+    require_admin(&user)?;
+    let scouts = state
+        .database
+        .list_trusted_scouts()
+        .await
+        .map_err(ApiError::InternalError)?;
+    Ok(Json(json!({ "trusted_scouts": scouts, "total": scouts.len() })))
+}
+
+pub async fn add_trusted_scout(
+    RequireAuth(user): RequireAuth,
+    State(state): State<AppState>,
+    Json(payload): Json<TrustedScoutRequest>,
+) -> ApiResult<Json<Value>> {
+    require_admin(&user)?;
+    let subject = normalize_subject(&payload.subject);
+    if subject.is_empty() {
+        return Err(ApiError::InvalidInput(
+            "subject must be a non-empty eth address or JWT subject".to_string(),
+        ));
+    }
+    state
+        .database
+        .add_trusted_scout(&subject, payload.label.as_deref(), &user.eth_address)
+        .await
+        .map_err(ApiError::InternalError)?;
+    state.solve_worker.trigger_now();
+    Ok(Json(json!({ "subject": subject, "added": true })))
+}
+
+pub async fn remove_trusted_scout(
+    RequireAuth(user): RequireAuth,
+    Path(subject): Path<String>,
+    State(state): State<AppState>,
+) -> ApiResult<Json<Value>> {
+    require_admin(&user)?;
+    let removed = state
+        .database
+        .remove_trusted_scout(&subject)
+        .await
+        .map_err(ApiError::InternalError)?;
+    if !removed {
+        return Err(ApiError::InvalidInput(format!(
+            "trusted scout '{}' was not found in the database",
+            normalize_subject(&subject)
+        )));
+    }
+    state.solve_worker.trigger_now();
+    Ok(Json(json!({ "subject": normalize_subject(&subject), "removed": true })))
 }
