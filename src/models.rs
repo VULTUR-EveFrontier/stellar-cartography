@@ -90,6 +90,34 @@ pub struct SystemInfo {
     pub faction_id: Option<u32>,
     /// Distance from query center in light-years
     pub distance: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncertainty_ly: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub position_source: Option<String>,
+}
+
+impl SystemInfo {
+    pub fn new(
+        id: u32,
+        name: Option<String>,
+        center: [f64; 3],
+        region_id: Option<u32>,
+        constellation_id: Option<u32>,
+        faction_id: Option<u32>,
+        distance: Option<f64>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            center,
+            region_id,
+            constellation_id,
+            faction_id,
+            distance,
+            uncertainty_ly: None,
+            position_source: None,
+        }
+    }
 }
 
 // New detailed models for hierarchical data
@@ -211,6 +239,8 @@ pub struct NearbyQuery {
     pub name: String,
     /// Search radius in light years
     pub radius: f64,
+    /// Coordinate source: solved (default when available) or seed
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema, IntoParams)]
@@ -219,6 +249,8 @@ pub struct NearestQuery {
     pub name: String,
     /// Number of nearest systems to return
     pub k: usize,
+    /// Coordinate source: solved (default when available) or seed
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema, IntoParams)]
@@ -233,6 +265,8 @@ pub struct AutocompleteQuery {
 pub struct SystemLookupQuery {
     /// System ID to look up
     pub id: u32,
+    /// Coordinate source: solved (default when available) or seed
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema, IntoParams)]
@@ -241,6 +275,8 @@ pub struct BulkSystemsQuery {
     pub limit: Option<usize>,
     /// Offset for pagination (default: 0)
     pub offset: Option<usize>,
+    /// Coordinate source: solved (default when available) or seed
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Deserialize, ToSchema, IntoParams)]

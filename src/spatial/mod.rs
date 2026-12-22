@@ -59,6 +59,81 @@ pub struct SpatialIndex {
 }
 
 impl SpatialIndex {
+    pub fn empty() -> Self {
+        Self {
+            kdtree: KdTree::new(),
+            systems: FxHashMap::default(),
+            system_names: FxHashMap::default(),
+            regions: FxHashMap::default(),
+            constellations: FxHashMap::default(),
+            localized_names: FxHashMap::default(),
+            system_name_list: Vec::new(),
+            system_positions: Vec::new(),
+        }
+    }
+
+    /// Rebuild the KD-tree from already-loaded metadata, optionally overlaying
+    /// solved Cycle 8 coordinates (in meters). Systems without a usable position
+    /// stay in the name index so autocomplete still works.
+    pub fn from_metadata_with_positions(
+        systems_in: Vec<(u32, SolarSystem, String)>,
+        regions_in: Vec<(u32, String)>,
+        constellations_in: Vec<(u32, String, u32)>,
+        overlay_meters: Option<&FxHashMap<SystemId, Point3D>>,
+        require_overlay: bool,
+    ) -> Self {
+        let mut index = Self::empty();
+        for (system_id, mut system, name) in systems_in {
+            if let Some(overlay) = overlay_meters {
+                if let Some(center) = overlay.get(&system_id) {
+                    system.center = *center;
+                } else if require_overlay {
+                    index.systems.insert(system_id, system);
+                    index.system_names.insert(name.clone(), system_id);
+                    index.localized_names.insert(system_id, name.clone());
+                    index.system_name_list.push((name, system_id));
+                    continue;
+                }
+            }
+            index.kdtree.add(&system.center, index.system_positions.len());
+            index.system_positions.push((system.center, system_id));
+            index.systems.insert(system_id, system);
+            index.system_names.insert(name.clone(), system_id);
+            index.localized_names.insert(system_id, name.clone());
+            index.system_name_list.push((name, system_id));
+        }
+        for (region_id, region_name) in regions_in {
+            index.regions.insert(
+                region_id,
+                Region {
+                    solar_system_ids: Vec::new(),
+                    neighbours: Vec::new(),
+                    center: [0.0, 0.0, 0.0],
+                    constellation_ids: Vec::new(),
+                },
+            );
+            index.localized_names.insert(region_id, region_name);
+        }
+        for (constellation_id, constellation_name, region_id) in constellations_in {
+            index.constellations.insert(
+                constellation_id,
+                Constellation {
+                    id: constellation_id,
+                    name: constellation_name.clone(),
+                    region_id,
+                    solar_system_ids: Vec::new(),
+                    metadata: ConstellationMetadata {
+                        faction_id: None,
+                        sovereignty: None,
+                    },
+                },
+            );
+            index.localized_names.insert(constellation_id, constellation_name);
+        }
+        index.system_name_list.sort_by(|a, b| a.0.cmp(&b.0));
+        index
+    }
+
     async fn compute_data_fingerprint(data_dir: &str) -> Result<String> {
         let starmap_path = Path::new(data_dir).join("starmapcache.json");
         let labels_path = Path::new(data_dir).join("stellar_labels.json");
@@ -244,6 +319,10 @@ impl SpatialIndex {
 
     pub fn system_count(&self) -> usize {
         self.systems.len()
+    }
+
+    pub fn positioned_count(&self) -> usize {
+        self.system_positions.len()
     }
 
     pub fn get_all_system_ids(&self) -> Vec<SystemId> {

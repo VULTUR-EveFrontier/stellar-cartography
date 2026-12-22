@@ -12,6 +12,7 @@ pub enum ApiError {
     SystemNotFound(String),
     #[allow(dead_code)]
     InvalidInput(String),
+    Forbidden(String),
     DatabaseError(sqlx::Error),
     InternalError(anyhow::Error),
 }
@@ -37,6 +38,11 @@ impl IntoResponse for ApiError {
             ApiError::InvalidInput(msg) => (
                 StatusCode::BAD_REQUEST,
                 "invalid_input",
+                msg,
+            ),
+            ApiError::Forbidden(msg) => (
+                StatusCode::FORBIDDEN,
+                "forbidden",
                 msg,
             ),
             ApiError::DatabaseError(ref e) => {
@@ -73,6 +79,7 @@ impl fmt::Display for ApiError {
         match self {
             ApiError::SystemNotFound(name) => write!(f, "System not found: {}", name),
             ApiError::InvalidInput(msg) => write!(f, "Invalid input: {}", msg),
+            ApiError::Forbidden(msg) => write!(f, "Forbidden: {}", msg),
             ApiError::DatabaseError(e) => write!(f, "Database error: {}", e),
             ApiError::InternalError(e) => write!(f, "Internal error: {}", e),
         }
